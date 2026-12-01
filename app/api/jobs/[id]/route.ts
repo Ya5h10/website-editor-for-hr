@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { deleteJob } from '@/lib/data';
+import { httpErrorResponse, requireCompanyAccess } from '@/lib/auth/acl';
+import { requireUser } from '@/lib/auth/session';
+import { deleteJob, getJobCompanyId } from '@/lib/data';
 
 export const runtime = 'nodejs';
 
@@ -7,13 +9,22 @@ interface RouteParams {
   params: Promise<{ id: string }>;
 }
 
-export async function DELETE(_request: Request, { params }: RouteParams) {
+export async function DELETE(request: Request, { params }: RouteParams) {
   try {
+    const user = await requireUser(request);
     const { id } = await params;
+    const companyId = await getJobCompanyId(id);
+    if (!companyId) {
+      return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    }
+    await requireCompanyAccess(user, companyId, 'editor');
     await deleteJob(id);
     return NextResponse.json({ ok: true });
   } catch (error) {
-    console.error('DELETE job error:', error);
-    return NextResponse.json({ error: 'Failed to delete job' }, { status: 500 });
+    const { status, body } = httpErrorResponse(error);
+    if (status >= 500) console.error('DELETE job error:', error);
+    return NextResponse.json(status >= 500 ? { error: 'Failed to delete job' } : body, {
+      status,
+    });
   }
 }

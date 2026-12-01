@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import TopToolbar from "./TopToolbar";
 import LeftSidebar from "./LeftSidebar";
 import RightSidebar from "./RightSidebar";
@@ -17,6 +17,7 @@ import {
   createElement,
   createInitialElements,
 } from "./types";
+import { useCollab } from "@/components/collab/useCollab";
 
 interface FramerEditorShellProps {
   projectName?: string;
@@ -32,6 +33,9 @@ interface FramerEditorShellProps {
   publishDisabled?: boolean;
   saveLabel?: string;
   saveDisabled?: boolean;
+  /** Enable Socket.IO presence / cursors / live doc sync for this company. */
+  companyId?: string | null;
+  collabEnabled?: boolean;
 }
 
 export default function FramerEditorShell({
@@ -45,6 +49,8 @@ export default function FramerEditorShell({
   publishDisabled,
   saveLabel,
   saveDisabled,
+  companyId = null,
+  collabEnabled = false,
 }: FramerEditorShellProps) {
   const [mode, setMode] = useState<EditorMode>("canvas");
   const [exportScope, setExportScope] = useState<"page" | "element">("page");
@@ -60,6 +66,23 @@ export default function FramerEditorShell({
   });
   const [past, setPast] = useState<CanvasElement[][]>([]);
   const [future, setFuture] = useState<CanvasElement[][]>([]);
+  const applyingRemote = useRef(false);
+  const broadcastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleRemoteDoc = useCallback(
+    (payload: { revision: number; elements: CanvasElement[] }) => {
+      applyingRemote.current = true;
+      setElements(payload.elements);
+      applyingRemote.current = false;
+    },
+    []
+  );
+
+  const { connected, peers, self, sendCursor, broadcastDoc } = useCollab({
+    companyId,
+    enabled: collabEnabled && !!companyId,
+    onRemoteDoc: handleRemoteDoc,
+  });
 
   const openCodeExport = useCallback((scope: "page" | "element" = "page") => {
     setExportScope(scope);
@@ -71,16 +94,34 @@ export default function FramerEditorShell({
     [elements, selectedId]
   );
 
+  const queueBroadcast = useCallback(
+    (next: CanvasElement[]) => {
+      if (!collabEnabled || applyingRemote.current) return;
+      if (broadcastTimer.current) clearTimeout(broadcastTimer.current);
+      broadcastTimer.current = setTimeout(() => {
+        void broadcastDoc(next);
+      }, 120);
+    },
+    [broadcastDoc, collabEnabled]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (broadcastTimer.current) clearTimeout(broadcastTimer.current);
+    };
+  }, []);
+
   const commit = useCallback(
     (next: CanvasElement[] | ((prev: CanvasElement[]) => CanvasElement[])) => {
       setElements((prev) => {
         const resolved = typeof next === "function" ? next(prev) : next;
         setPast((p) => [...p.slice(-29), prev]);
         setFuture([]);
+        queueBroadcast(resolved);
         return resolved;
       });
     },
-    []
+    [queueBroadcast]
   );
 
   const updateElement = useCallback(
@@ -140,11 +181,16 @@ export default function FramerEditorShell({
     [elements, commit]
   );
 
-  const handleMove = useCallback((id: string, x: number, y: number) => {
-    setElements((prev) =>
-      prev.map((el) => (el.id === id ? { ...el, x, y } : el))
-    );
-  }, []);
+  const handleMove = useCallback(
+    (id: string, x: number, y: number) => {
+      setElements((prev) => {
+        const resolved = prev.map((el) => (el.id === id ? { ...el, x, y } : el));
+        queueBroadcast(resolved);
+        return resolved;
+      });
+    },
+    [queueBroadcast]
+  );
 
   const handleUndo = useCallback(() => {
     setPast((p) => {
@@ -152,11 +198,12 @@ export default function FramerEditorShell({
       const prev = p[p.length - 1];
       setElements((current) => {
         setFuture((f) => [current, ...f]);
+        queueBroadcast(prev);
         return prev;
       });
       return p.slice(0, -1);
     });
-  }, []);
+  }, [queueBroadcast]);
 
   const handleRedo = useCallback(() => {
     setFuture((f) => {
@@ -164,11 +211,12 @@ export default function FramerEditorShell({
       const [next, ...rest] = f;
       setElements((current) => {
         setPast((p) => [...p, current]);
+        queueBroadcast(next);
         return next;
       });
       return rest;
     });
-  }, []);
+  }, [queueBroadcast]);
 
   return (
     <div className="framer-editor fixed inset-0 flex flex-col overflow-hidden">
@@ -232,6 +280,10 @@ export default function FramerEditorShell({
             onSelect={setSelectedId}
             onMove={handleMove}
             onInsertAt={(kind, x, y) => handleInsert(kind, x, y)}
+            collabPeers={peers}
+            collabSelf={self}
+            collabConnected={connected}
+            onCursorMove={collabEnabled ? sendCursor : undefined}
           />
 
           <RightSidebar

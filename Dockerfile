@@ -16,8 +16,18 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV DOCKER_BUILD=1
 ENV DATABASE_URL=postgresql://orbit:orbit@db:5432/orbit
 ENV UPLOAD_DIR=/app/uploads
+ENV NEXT_PUBLIC_COLLAB_URL=http://localhost:3001
 
 RUN npm run build:app
+
+FROM node:20-bookworm-slim AS migrate
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json ./
+COPY scripts ./scripts
+COPY db ./db
+ENV NODE_ENV=production
+CMD ["node", "scripts/migrate.js"]
 
 FROM node:20-bookworm-slim AS runner
 WORKDIR /app
@@ -34,7 +44,8 @@ RUN apt-get update \
   && mkdir -p /app/uploads \
   && chown -R node:node /app
 
-COPY --from=builder /app/public ./public
+# public/ may be empty in this repo; Next still emits .next/static
+COPY --from=builder --chown=node:node /app/public ./public
 COPY --from=builder --chown=node:node /app/.next/standalone ./
 COPY --from=builder --chown=node:node /app/.next/static ./.next/static
 

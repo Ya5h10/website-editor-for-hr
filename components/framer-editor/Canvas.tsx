@@ -15,6 +15,9 @@ import {
   twOverridesInline,
 } from "./tailwindStyles";
 import CustomCodeRenderer from "./CustomCodeRenderer";
+import RemoteCursors from "@/components/collab/RemoteCursors";
+import PresenceBar from "@/components/collab/PresenceBar";
+import type { CollabPeer, CollabSelf } from "@/components/collab/useCollab";
 
 interface CanvasProps {
   elements: CanvasElement[];
@@ -23,6 +26,10 @@ interface CanvasProps {
   onMove: (id: string, x: number, y: number) => void;
   onInsertAt: (kind: InsertKind, x: number, y: number) => void;
   zoom?: number;
+  collabPeers?: CollabPeer[];
+  collabSelf?: CollabSelf | null;
+  collabConnected?: boolean;
+  onCursorMove?: (x: number, y: number) => void;
 }
 
 export default function Canvas({
@@ -32,6 +39,10 @@ export default function Canvas({
   onMove,
   onInsertAt,
   zoom = 75,
+  collabPeers = [],
+  collabSelf = null,
+  collabConnected = false,
+  onCursorMove,
 }: CanvasProps) {
   const [tool, setTool] = useState<"select" | "hand" | "frame" | "component">(
     "select"
@@ -89,13 +100,24 @@ export default function Canvas({
     onInsertAt(kind, Math.max(0, x), Math.max(0, y));
   };
 
+  const reportCursor = (clientX: number, clientY: number) => {
+    if (!onCursorMove || !frameRef.current) return;
+    const rect = frameRef.current.getBoundingClientRect();
+    const scale = localZoom / 100;
+    const x = (clientX - rect.left) / scale;
+    const y = (clientY - rect.top) / scale;
+    onCursorMove(Math.round(x), Math.round(y));
+  };
+
   return (
     <div className="relative flex-1 min-w-0 h-full bg-[#121212] overflow-hidden">
+      <PresenceBar self={collabSelf} peers={collabPeers} connected={collabConnected} />
       <div
         className={`absolute inset-0 overflow-auto framer-scrollbar framer-dot-grid ${
           tool === "hand" ? "cursor-grab active:cursor-grabbing" : ""
         }`}
         onClick={() => onSelect(null)}
+        onPointerMove={(e) => reportCursor(e.clientX, e.clientY)}
         onDragOver={(e) => {
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
@@ -147,6 +169,7 @@ export default function Canvas({
                 handleDrop(e);
               }}
             >
+              <RemoteCursors peers={collabPeers} zoom={100} />
               {getRootElements(elements)
                 .filter((el) => el.visible !== false)
                 .map((el) => (
