@@ -20,11 +20,27 @@ interface ProtectedEditPageProps {
   };
 }
 
+interface SessionUser {
+  id: string;
+  email: string;
+  display_name: string;
+  avatar_color: string;
+}
+
+interface SessionCompany {
+  id: string;
+  slug: string;
+  name: string;
+  role: string;
+}
+
 export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPageProps) {
   const router = useRouter();
   const [isChecking, setIsChecking] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
+  const [user, setUser] = useState<SessionUser | null>(null);
   const [companyId, setCompanyId] = useState<string | null>(null);
+  const [docVersion, setDocVersion] = useState(0);
   const [formData, setFormData] = useState<{
     brand_color: string;
     logo_url: string;
@@ -32,46 +48,41 @@ export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPa
     config: Block[];
   } | null>(null);
   const [publishStatus, setPublishStatus] = useState<'idle' | 'publishing' | 'published'>('idle');
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'conflict'>('idle');
 
   useEffect(() => {
-    const sessionData = localStorage.getItem('orbit_session');
+    let cancelled = false;
 
-    if (!sessionData) {
-      // Demo shell without company session
-      setIsChecking(false);
-      setIsLoading(false);
-      setFormData({
-        brand_color: initialData.brand_color || '#3b82f6',
-        logo_url: '',
-        hero_background_url: '',
-        config: initialData.config || [],
-      });
-      return;
-    }
-
-    try {
-      const session = JSON.parse(sessionData);
-
-      if (session.company_slug !== slug) {
+    (async () => {
+      try {
+        const res = await fetch('/api/auth/me', { credentials: 'include' });
+        if (!res.ok) {
+          router.push(`/login?next=/${slug}/edit`);
+          return;
+        }
+        const data = (await res.json()) as {
+          user: SessionUser;
+          companies: SessionCompany[];
+        };
+        const match = data.companies.find((c) => c.slug === slug);
+        if (!match) {
+          router.push('/login?next=/' + slug + '/edit');
+          return;
+        }
+        if (cancelled) return;
+        setUser(data.user);
+        setCompanyId(match.id);
+        setIsChecking(false);
+      } catch (err) {
+        console.error('Session check failed', err);
         router.push('/login');
-        return;
       }
+    })();
 
-      setCompanyId(session.company_id);
-      setIsChecking(false);
-    } catch (err) {
-      console.error('Error parsing session:', err);
-      setIsChecking(false);
-      setIsLoading(false);
-      setFormData({
-        brand_color: '#3b82f6',
-        logo_url: '',
-        hero_background_url: '',
-        config: [],
-      });
-    }
-  }, [slug, router, initialData]);
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, router]);
 
   useEffect(() => {
     if (!companyId || isChecking) return;
@@ -81,7 +92,9 @@ export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPa
     const fetchPageConfig = async () => {
       try {
         setIsLoading(true);
-        const response = await fetch(`/api/page-configs/${companyId}`);
+        const response = await fetch(`/api/page-configs/${companyId}`, {
+          credentials: 'include',
+        });
         const pageConfig = response.ok ? await response.json() : null;
 
         if (!isMounted) return;
@@ -101,21 +114,22 @@ export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPa
         }
 
         if (isMounted) {
+          setDocVersion(typeof pageConfig?.version === 'number' ? pageConfig.version : 0);
           setFormData({
-            brand_color: pageConfig?.brand_color || '#3b82f6',
+            brand_color: pageConfig?.brand_color || initialData.brand_color || '#3b82f6',
             logo_url: pageConfig?.logo_url || '',
             hero_background_url: pageConfig?.hero_background_url || '',
-            config: contentBlocks,
+            config: contentBlocks.length ? contentBlocks : initialData.config || [],
           });
         }
       } catch (err) {
         console.error('Error fetching page config:', err);
         if (isMounted) {
           setFormData({
-            brand_color: '#3b82f6',
+            brand_color: initialData.brand_color || '#3b82f6',
             logo_url: '',
             hero_background_url: '',
-            config: [],
+            config: initialData.config || [],
           });
         }
       } finally {
@@ -130,13 +144,12 @@ export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPa
     return () => {
       isMounted = false;
     };
-  }, [companyId, isChecking]);
+  }, [companyId, isChecking, initialData]);
 
   const canvasElements = useMemo(() => {
     if (!formData) return undefined;
-    if (!companyId) return undefined; // unauthenticated demo keeps HAUS defaults
     return blocksToCanvasElements(formData.config, formData.brand_color);
-  }, [formData, companyId]);
+  }, [formData]);
 
   if (isChecking || isLoading) {
     return (
@@ -146,30 +159,54 @@ export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPa
     );
   }
 
-  if (!formData) {
+  if (!formData || !companyId || !user) {
     return null;
   }
 
   const persistDraft = async (elements: CanvasElement[]) => {
-    if (!companyId) return;
-
     const blocks = canvasElementsToBlocks(elements);
     const brand_color = extractBrandColor(elements, formData.brand_color);
 
     const response = await fetch(`/api/page-configs/${companyId}`, {
       method: 'PUT',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         config: blocks,
         brand_color,
         logo_url: formData.logo_url || null,
         hero_background_url: formData.hero_background_url || null,
+        expectedVersion: docVersion,
       }),
     });
 
+    const payload = await response.json().catch(() => ({}));
+
+    if (response.status === 409) {
+      setSaveStatus('conflict');
+      if (typeof payload.currentVersion === 'number') {
+        setDocVersion(payload.currentVersion);
+      }
+      if (Array.isArray(payload.config)) {
+        setFormData((prev) =>
+          prev
+            ? {
+                ...prev,
+                brand_color: payload.brand_color || prev.brand_color,
+                config: payload.config,
+              }
+            : prev
+        );
+      }
+      throw new Error('Someone else saved first — reloaded their version. Save again to overwrite.');
+    }
+
     if (!response.ok) {
-      const payload = await response.json().catch(() => ({}));
       throw new Error(payload.error || 'Failed to save draft');
+    }
+
+    if (typeof payload.version === 'number') {
+      setDocVersion(payload.version);
     }
 
     setFormData((prev) =>
@@ -188,7 +225,6 @@ export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPa
   };
 
   const handleSaveDraft = async (elements: CanvasElement[]) => {
-    if (!companyId) return;
     setSaveStatus('saving');
     try {
       await persistDraft(elements);
@@ -197,17 +233,17 @@ export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPa
     } catch (error) {
       console.error('Save draft error:', error);
       alert(error instanceof Error ? error.message : 'Failed to save draft');
-      setSaveStatus('idle');
+      setSaveStatus((s) => (s === 'conflict' ? 'conflict' : 'idle'));
     }
   };
 
   const handlePublish = async (elements: CanvasElement[]) => {
-    if (!companyId) return;
     setPublishStatus('publishing');
     try {
       await persistDraft(elements);
       const response = await fetch(`/api/page-configs/${companyId}/publish`, {
         method: 'POST',
+        credentials: 'include',
       });
       if (!response.ok) {
         throw new Error('Publish failed');
@@ -229,17 +265,25 @@ export default function ProtectedEditPage({ slug, initialData }: ProtectedEditPa
       : 'Publish';
 
   const saveLabel =
-    saveStatus === 'saving' ? 'Saving…' : saveStatus === 'saved' ? 'Saved' : 'Save';
+    saveStatus === 'saving'
+      ? 'Saving…'
+      : saveStatus === 'saved'
+      ? 'Saved'
+      : saveStatus === 'conflict'
+      ? 'Conflict'
+      : 'Save';
 
   return (
     <FramerEditorShell
-      key={companyId ? `${companyId}-${formData.config.length}` : 'demo'}
+      key={`${companyId}-${formData.config.length}-${user.id}`}
       projectName={slug || 'Site'}
       branchName="main"
       initialElements={canvasElements}
+      companyId={companyId}
+      collabEnabled
       onPreview={handlePreview}
-      onSaveDraft={companyId ? handleSaveDraft : undefined}
-      onPublish={companyId ? handlePublish : undefined}
+      onSaveDraft={handleSaveDraft}
+      onPublish={handlePublish}
       publishLabel={publishLabel}
       publishDisabled={publishStatus === 'publishing' || saveStatus === 'saving'}
       saveLabel={saveLabel}

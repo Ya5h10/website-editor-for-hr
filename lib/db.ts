@@ -10,6 +10,9 @@ function createPool() {
 
   return new Pool({
     connectionString,
+    max: Number(process.env.DATABASE_POOL_MAX || 10),
+    idleTimeoutMillis: Number(process.env.DATABASE_IDLE_TIMEOUT_MS || 30000),
+    connectionTimeoutMillis: Number(process.env.DATABASE_CONNECT_TIMEOUT_MS || 10000),
     // Docker / local Postgres often use self-signed or no SSL
     ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
   });

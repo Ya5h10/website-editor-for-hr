@@ -16,18 +16,24 @@ export default function Home() {
           Open the product editor chrome — dark theme, pages/layers, canvas,
           agent &amp; style panels.
         </p>
-        <div className="flex items-center justify-center gap-3 pt-2">
-          <Link
-            href="/editor"
-            className="inline-flex items-center justify-center h-10 px-5 rounded-[8px] bg-[#0099ff] text-white text-sm font-semibold hover:bg-[#33adff]"
-          >
-            Open Editor
-          </Link>
+        <div className="flex items-center justify-center gap-3 pt-2 flex-wrap">
           <Link
             href="/login"
+            className="inline-flex items-center justify-center h-10 px-5 rounded-[8px] bg-[#0099ff] text-white text-sm font-semibold hover:bg-[#33adff]"
+          >
+            Sign in
+          </Link>
+          <Link
+            href="/signup"
             className="inline-flex items-center justify-center h-10 px-5 rounded-[8px] border border-[#333] text-sm text-white hover:bg-white/5"
           >
-            Recruiter login
+            Sign up
+          </Link>
+          <Link
+            href="/editor"
+            className="inline-flex items-center justify-center h-10 px-5 rounded-[8px] border border-[#333] text-sm text-white hover:bg-white/5"
+          >
+            Demo editor
           </Link>
         </div>
       </div>

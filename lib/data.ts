@@ -18,6 +18,7 @@ export interface PageConfigRow {
   config: Block[] | string | null;
   published_config: Block[] | string | null;
   updated_at?: string;
+  version?: number;
 }
 
 function parseBlocks(value: unknown): Block[] {
@@ -45,6 +46,7 @@ export async function findCompanyBySlug(slug: string): Promise<CompanyRow | null
   return result.rows[0] ?? null;
 }
 
+/** @deprecated Prefer user auth + membership. Kept for join-by-code. */
 export async function authenticateCompany(
   slug: string,
   accessCode: string
@@ -85,7 +87,8 @@ export async function listCompaniesWithLogos(): Promise<
 
 export async function getPageConfig(companyId: string): Promise<PageConfigRow | null> {
   const result = await query<PageConfigRow>(
-    `SELECT company_id, brand_color, logo_url, hero_background_url, config, published_config, updated_at
+    `SELECT company_id, brand_color, logo_url, hero_background_url, config, published_config,
+            updated_at, version
      FROM page_configs
      WHERE company_id = $1
      LIMIT 1`,
@@ -101,16 +104,57 @@ export async function updatePageConfigDraft(
     brand_color: string;
     logo_url: string | null;
     hero_background_url: string | null;
+    expectedVersion?: number;
   }
-) {
-  const result = await query(
+): Promise<{ version: number }> {
+  if (typeof data.expectedVersion === 'number') {
+    const result = await query<{ version: number }>(
+      `UPDATE page_configs
+       SET config = $2::jsonb,
+           brand_color = $3,
+           logo_url = $4,
+           hero_background_url = $5,
+           version = version + 1,
+           updated_at = NOW()
+       WHERE company_id = $1 AND version = $6
+       RETURNING version`,
+      [
+        companyId,
+        JSON.stringify(data.config),
+        data.brand_color,
+        data.logo_url,
+        data.hero_background_url,
+        data.expectedVersion,
+      ]
+    );
+
+    if (result.rowCount === 0) {
+      const current = await getPageConfig(companyId);
+      const err = new Error('Version conflict');
+      (err as Error & { status: number; payload: Record<string, unknown> }).status = 409;
+      (err as Error & { payload: Record<string, unknown> }).payload = {
+        currentVersion: current?.version ?? null,
+        config: current ? parseBlocks(current.config) : [],
+        brand_color: current?.brand_color || '#3b82f6',
+        logo_url: current?.logo_url || null,
+        hero_background_url: current?.hero_background_url || null,
+      };
+      throw err;
+    }
+
+    return { version: result.rows[0].version };
+  }
+
+  const result = await query<{ version: number }>(
     `UPDATE page_configs
      SET config = $2::jsonb,
          brand_color = $3,
          logo_url = $4,
          hero_background_url = $5,
+         version = version + 1,
          updated_at = NOW()
-     WHERE company_id = $1`,
+     WHERE company_id = $1
+     RETURNING version`,
     [
       companyId,
       JSON.stringify(data.config),
@@ -120,17 +164,18 @@ export async function updatePageConfigDraft(
     ]
   );
 
-  // If the company has no page_configs row yet, create one (avoids silent no-op saves).
   if (result.rowCount === 0) {
-    await query(
-      `INSERT INTO page_configs (company_id, brand_color, logo_url, hero_background_url, config, published_config)
-       VALUES ($1, $2, $3, $4, $5::jsonb, '[]'::jsonb)
+    const inserted = await query<{ version: number }>(
+      `INSERT INTO page_configs (company_id, brand_color, logo_url, hero_background_url, config, published_config, version)
+       VALUES ($1, $2, $3, $4, $5::jsonb, '[]'::jsonb, 1)
        ON CONFLICT (company_id) DO UPDATE SET
          config = EXCLUDED.config,
          brand_color = EXCLUDED.brand_color,
          logo_url = EXCLUDED.logo_url,
          hero_background_url = EXCLUDED.hero_background_url,
-         updated_at = NOW()`,
+         version = page_configs.version + 1,
+         updated_at = NOW()
+       RETURNING version`,
       [
         companyId,
         data.brand_color,
@@ -139,7 +184,10 @@ export async function updatePageConfigDraft(
         JSON.stringify(data.config),
       ]
     );
+    return { version: inserted.rows[0].version };
   }
+
+  return { version: result.rows[0].version };
 }
 
 export async function publishPageConfig(companyId: string) {
@@ -196,6 +244,43 @@ export async function createJob(
 
 export async function deleteJob(jobId: string) {
   await query(`DELETE FROM jobs WHERE id = $1`, [jobId]);
+}
+
+export async function getJobCompanyId(jobId: string): Promise<string | null> {
+  const result = await query<{ company_id: string }>(
+    `SELECT company_id FROM jobs WHERE id = $1 LIMIT 1`,
+    [jobId]
+  );
+  return result.rows[0]?.company_id ?? null;
+}
+
+export async function touchPresence(input: {
+  companyId: string;
+  userId: string;
+  displayName: string;
+  avatarColor: string;
+  cursorX?: number | null;
+  cursorY?: number | null;
+}) {
+  await query(
+    `INSERT INTO collaboration_presence
+       (company_id, user_id, display_name, avatar_color, last_seen_at, cursor_x, cursor_y)
+     VALUES ($1, $2, $3, $4, NOW(), $5, $6)
+     ON CONFLICT (company_id, user_id) DO UPDATE SET
+       display_name = EXCLUDED.display_name,
+       avatar_color = EXCLUDED.avatar_color,
+       last_seen_at = NOW(),
+       cursor_x = EXCLUDED.cursor_x,
+       cursor_y = EXCLUDED.cursor_y`,
+    [
+      input.companyId,
+      input.userId,
+      input.displayName,
+      input.avatarColor,
+      input.cursorX ?? null,
+      input.cursorY ?? null,
+    ]
+  );
 }
 
 export async function getCompanyPublicData(slug: string) {
